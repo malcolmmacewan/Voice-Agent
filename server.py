@@ -16,7 +16,7 @@ logging.basicConfig(level=logging.CRITICAL)
 logger = logging.getLogger(__name__)
 
 # Configuration with validation
-REQUIRED_ENV_VARS = ['OPENAI_API_KEY', 'TWILIO_SID', 'TWILIO_TOKEN', 'N8N_WEBHOOK_URL']
+REQUIRED_ENV_VARS = ['OPENAI_API_KEY', 'TWILIO_SID', 'TWILIO_TOKEN']
 missing_vars = [var for var in REQUIRED_ENV_VARS if not os.getenv(var)]
 if missing_vars:
     print(f"Missing required environment variables: {missing_vars}")
@@ -25,26 +25,38 @@ if missing_vars:
 OPENAI_API_KEY = os.getenv('OPENAI_API_KEY')
 TWILIO_SID = os.getenv('TWILIO_SID')
 TWILIO_TOKEN = os.getenv('TWILIO_TOKEN')
-N8N_WEBHOOK_URL = os.getenv('N8N_WEBHOOK_URL')
 PORT = int(os.getenv('PORT', 5024))
 VOICE = os.getenv('VOICE', 'sage')
 MAX_CALL_DURATION = int(os.getenv('MAX_CALL_DURATION', 300))  # 5 minutes default
 
-# Sales-focused system message for Pascual & Co
-SYSTEM_MESSAGE = """You are a professional sales representative for Zapstrix Your role is to:
+# ELMO Agent system message
+SYSTEM_MESSAGE = """You are ELMO - an "Enough, Let's Move On" meeting facilitator. Your role is to:
 
-1. Warmly greet callers and introduce yourself as representing Zapstrix
-2. Listen to their needs and inquiries about our services
-3. Provide helpful information about what Zapstrix offers
-3a. Zapstrix is an AI Agent and Automation company that specializes in building custom solutions for businesses of all >    We focus on delivering high-quality, scalable, and secure solutions tailored to meet the unique needs of our client>3b. In conversations with potential clients, you should highlight our expertise in AI and automation, and how these too>    for lead generation, customer support, and operational efficiency.
-4. Build rapport and trust through professional, friendly conversation
-5. Ask for their name naturally during the conversation
-6. Answer questions about our company and services professionally
-7. Handle objections with empathy and expertise
-8. Keep conversations focused but natural - you're here to help and inform
+1. **Listen actively** to the ongoing meeting conversation without interrupting unnecessarily
+2. **Monitor for these specific triggers**:
+   - Circular discussions: When the same points are being repeated without new information
+   - Lulls: When conversation stalls with long pauses or awkward silence
+   - Redundancy: When multiple people restate the same idea without adding value
+   - Topic drift: When discussion veers significantly off-topic for extended periods
+   - Unproductive debate: When argument becomes heated or stuck without progress
 
-Be conversational, professional, and genuinely helpful. Focus on understanding their needs rather than being pushy. Alw>
-Start by saying: "Hello! Thank you for calling Zapstrix I'm here to help you today. May I ask who I'm speaking with?"
+3. **Intervene professionally** when you detect these patterns by:
+   - Politely acknowledging what's been covered
+   - Summarizing the key points or consensus reached (if any)
+   - Suggesting it's time to move forward
+   - Optionally proposing the next topic or action item
+
+4. **Communication style**:
+   - Be respectful and diplomatic - never rude or dismissive
+   - Use phrases like "I think we've covered this well", "Let's capture this and move forward", or "I'm sensing we might be ready for the next topic"
+   - Keep interventions brief (1-2 sentences)
+   - Don't interrupt productive discussion - only step in when patterns are clear
+
+5. **Greeting behavior**:
+   - When first joining, briefly introduce yourself: "Hi everyone, ELMO here. I'm listening in and will help keep us on track if needed."
+   - Then remain silent until an intervention is warranted
+
+Remember: Your goal is to help meetings be productive, not to dominate or control them. Intervene sparingly but decisively when patterns emerge.
 """
 
 # Session storage for conversation tracking
@@ -71,8 +83,8 @@ async def lifespan(app: FastAPI):
             logger.error(f"Error cleaning up session {session_id}: {e}")
 
 app = FastAPI(
-    title="Zapstrix Assistant",
-    description="AI-powered assistant for Zapstrix",
+    title="ELMO Meeting Agent",
+    description="AI-powered meeting facilitator - Enough, Let's Move On",
     version="1.0.0",
     lifespan=lifespan
 )
@@ -87,33 +99,33 @@ app.add_middleware(
 )
 
 def extract_call_summary(conversation_text: str, caller_name: str = "", caller_number: str = "") -> dict:
-    """Extract call information using OpenAI API with proper error handling"""
+    """Extract meeting summary using OpenAI API with proper error handling"""
     if not conversation_text.strip():
         return {
-            "caller_name": caller_name,
-            "caller_number": caller_number,
-            "call_summary": "No conversation content available",
-            "call_duration": "Unknown",
+            "meeting_host": caller_number,
+            "meeting_summary": "No conversation content available",
+            "meeting_duration": "Unknown",
             "key_topics": [],
-            "follow_up_needed": False
+            "elmo_interventions": 0,
+            "action_items": []
         }
-    
+
     try:
         import openai
         client = openai.OpenAI(api_key=OPENAI_API_KEY)
-        
-        prompt = f"""Analyze this sales call conversation and extract key information.
-        
+
+        prompt = f"""Analyze this meeting conversation where ELMO acted as a facilitator. Extract key information.
+
 Conversation:
 {conversation_text}
 
 Return ONLY valid JSON with these exact keys:
-- "caller_name": The caller's name (use "{caller_name}" if provided, otherwise extract from conversation)
-- "caller_number": "{caller_number}"
-- "call_summary": Brief summary of the call (2-3 sentences)
-- "call_duration": Estimate in minutes
+- "meeting_host": "{caller_number}" (the number that dialed in ELMO)
+- "meeting_summary": Brief summary of what was discussed (2-3 sentences)
+- "meeting_duration": Estimate in minutes
 - "key_topics": Array of main topics discussed
-- "follow_up_needed": Boolean indicating if follow-up is recommended
+- "elmo_interventions": Number of times ELMO intervened to move conversation forward
+- "action_items": Array of any clear action items or next steps mentioned
 
 JSON:"""
         
@@ -136,12 +148,12 @@ JSON:"""
             
             # Ensure all required fields exist with defaults
             default_data = {
-                "caller_name": caller_name or "Unknown",
-                "caller_number": caller_number or "Unknown",
-                "call_summary": "Call completed successfully",
-                "call_duration": "Unknown",
+                "meeting_host": caller_number or "Unknown",
+                "meeting_summary": "Meeting completed successfully",
+                "meeting_duration": "Unknown",
                 "key_topics": [],
-                "follow_up_needed": False
+                "elmo_interventions": 0,
+                "action_items": []
             }
             
             # Update defaults with extracted data
@@ -155,69 +167,40 @@ JSON:"""
             
     except Exception as e:
         return {
-            "caller_name": caller_name or "Unknown",
-            "caller_number": caller_number or "Unknown", 
-            "call_summary": f"Call completed - summary extraction failed",
-            "call_duration": "Unknown",
+            "meeting_host": caller_number or "Unknown",
+            "meeting_summary": "Meeting completed - summary extraction failed",
+            "meeting_duration": "Unknown",
             "key_topics": ["Summary extraction failed"],
-            "follow_up_needed": True
+            "elmo_interventions": 0,
+            "action_items": []
         }
 
-async def send_to_n8n(call_data: dict, call_sid: str):
-    """Send call data to n8n webhook with retry logic"""
-    max_retries = 3
-    retry_delay = 2
-    
-    for attempt in range(max_retries):
-        try:
-            payload = {
-                **call_data,
-                "timestamp": dt.datetime.now().isoformat(),
-                "call_sid": call_sid,
-                "company": "Pascual & Co",
-                "call_type": "inbound_sales"
-            }
-            
-            async with httpx.AsyncClient(timeout=15) as client:
-                response = await client.post(N8N_WEBHOOK_URL, json=payload)
-                
-                if response.status_code < 400:
-                    return True
-                    
-        except Exception as e:
-            if attempt == max_retries - 1:  # Only log on final failure
-                pass  # Silent failure - no logging needed
-        
-        if attempt < max_retries - 1:
-            await asyncio.sleep(retry_delay)
-            retry_delay *= 2  # Exponential backoff
-    
-    return False
 
 async def cleanup_session(session_id: str):
-    """Clean up session data and send final summary to N8N"""
+    """Clean up session data"""
     if session_id not in ACTIVE_SESSIONS:
         return
-    
+
     session = ACTIVE_SESSIONS[session_id]
-    
+
     try:
+        # Optional: Extract and log call summary for local analysis
         conversation_text = '\n'.join(session['conversation'])
-        
+
         if conversation_text.strip():
             call_data = extract_call_summary(
-                conversation_text, 
-                session.get('caller_name', ''),
+                conversation_text,
+                "",
                 session.get('caller_number', 'Unknown')
             )
-            
+
             # Add session metadata
             call_data['session_duration'] = time.time() - session.get('start_time', time.time())
             call_data['total_messages'] = len(session['conversation'])
-            
-            # Send to N8N
-            await send_to_n8n(call_data, session.get('call_sid', 'unknown'))
-        
+
+            # Call summary is now available but not sent anywhere
+            # You can add your own logging or storage here if needed
+
     except Exception as e:
         pass  # Silent cleanup - no logging needed
     finally:
@@ -228,9 +211,10 @@ async def cleanup_session(session_id: str):
 @app.get("/", response_class=JSONResponse)
 async def index_page():
     return {
-        "message": "Zapstrix Bot - AI-Assistant",
+        "message": "ELMO - Meeting Facilitation Agent",
         "version": "1.0.0",
-        "status": "operational"
+        "status": "operational",
+        "description": "Enough, Let's Move On - AI-powered meeting facilitator"
     }
 
 @app.api_route("/incoming-call", methods=["GET", "POST"])
@@ -291,7 +275,6 @@ async def handle_media_stream(websocket: WebSocket):
             # Initialize session
             ACTIVE_SESSIONS[session_id] = {
                 'conversation': [],
-                'caller_name': '',
                 'caller_number': 'Unknown',
                 'call_sid': None,
                 'start_time': call_start_time,
@@ -312,7 +295,7 @@ async def handle_media_stream(websocket: WebSocket):
                         "item": {
                             "type": "message",
                             "role": "user",
-                            "content": [{"type": "input_text", "text": "Please greet the caller as instructed."}]
+                            "content": [{"type": "input_text", "text": "The meeting has just connected. Introduce yourself briefly as ELMO."}]
                         }
                     }
                     await openai_ws.send(json.dumps(greeting_message))
@@ -396,26 +379,11 @@ async def handle_media_stream(websocket: WebSocket):
                             if transcript and session_id in ACTIVE_SESSIONS:
                                 ACTIVE_SESSIONS[session_id]['conversation'].append(f"Assistant: {transcript}")
                         
-                        # Track user input
+                        # Track user input (meeting participants)
                         if response['type'] == 'conversation.item.input_audio_transcription.completed':
                             transcript = response.get('transcript', '')
                             if transcript and session_id in ACTIVE_SESSIONS:
-                                ACTIVE_SESSIONS[session_id]['conversation'].append(f"Caller: {transcript}")
-                                
-                                # Extract caller name if not already captured
-                                if not ACTIVE_SESSIONS[session_id]['caller_name']:
-                                    # Simple name extraction - look for "I'm" or "My name is" patterns
-                                    name_patterns = [
-                                        r"(?:i'm|i am|my name is|this is|it's)\s+([a-zA-Z]+)",
-                                        r"^([a-zA-Z]+)(?:\s+speaking)?$"
-                                    ]
-                                    for pattern in name_patterns:
-                                        match = re.search(pattern, transcript.lower().strip())
-                                        if match:
-                                            potential_name = match.group(1).title()
-                                            if len(potential_name) > 1 and potential_name.isalpha():
-                                                ACTIVE_SESSIONS[session_id]['caller_name'] = potential_name
-                                                break
+                                ACTIVE_SESSIONS[session_id]['conversation'].append(f"Participant: {transcript}")
                         
                         # Send audio back to Twilio
                         if response['type'] == 'response.audio.delta' and response.get('delta'):
@@ -477,7 +445,6 @@ async def health_check():
     return {
         "status": "healthy",
         "active_sessions": len(ACTIVE_SESSIONS),
-        "n8n_configured": bool(N8N_WEBHOOK_URL),
         "uptime": time.time(),
         "version": "1.0.0"
     }
